@@ -3689,7 +3689,7 @@ async function renderStock(el) {
       <div class="field"><label>Account</label><select id="v3StockType">${v3SelectAssetType()}</select></div>
       <div class="field"><label>Unit</label><input id="v3StockUnit" placeholder="litres, bags, kg, drums"></div>
       <div class="grid grid-2">
-        <div class="field"><label>Opening quantity</label><input id="v3StockOpening" type="number" min="0" step="0.001" value="0"></div>
+        <div class="field"><label>Opening quantity (starts at zero)</label><input id="v3StockOpening" type="number" min="0" step="0.001" value="0"></div>
         <div class="field"><label>Low-stock alert level</label><input id="v3StockMin" type="number" min="0" step="0.001" value="0"></div>
       </div>
       <button class="btn" onclick="createStockFromUI(this)">Create Stock Item</button>
@@ -3706,7 +3706,7 @@ async function renderStock(el) {
     ${v3IsAdmin()?`
     <div class="section-title">Link Invoice Expenses to Stock</div>
     <div class="card">
-      <p class="sub" style="margin-bottom:10px">When an invoice uses a linked expense, the configured stock quantity is deducted automatically.</p>
+      <p class="sub" style="margin-bottom:10px">When a tank or boiler session uses a linked material expense, the configured quantity is deducted automatically. Water, Chemicals, Steam and Fuel are created with zero opening stock. Set the actual usage per tank/boiler here; loading is blocked if the link, usage ratio or available stock is insufficient.</p>
       ${expenses.map(e=>`
         <div class="field">
           <label>${escapeHtml(e.name)} · ${String(e.assetType||'').toUpperCase()}</label>
@@ -3816,12 +3816,14 @@ async function renderGrabbers(el) {
     </div>
     <div class="section-title">Registered Grabbers (${list.length})</div>
     <div class="card">${list.length?list.map(g=>`
-      <div class="list-item" style="cursor:default">
+      <div class="list-item" style="cursor:pointer" onclick="openGrabberStatement('${escapeHtml(g.id)}','${escapeHtml(g.name)}','${escapeHtml(g.plate)}')">
         <div class="avatar">🚛</div><div class="info"><div class="name">${escapeHtml(g.name)}</div>
-        <div class="sub">${escapeHtml(g.plate)} · This month expenses ${v3Money(g.monthExpenses)}</div></div>
-        <button class="btn btn-outline btn-sm" onclick="editGrabber('${escapeHtml(g.id)}','${escapeHtml(g.name)}','${escapeHtml(g.plate)}',${!!g.active})">Edit</button>
+        <div class="sub">${escapeHtml(g.plate)} · This month expenses <b>${v3Money(g.monthExpenses)}</b></div><small style="color:var(--primary)">Click to view expense statement</small></div>
+        <button class="btn btn-outline btn-sm" onclick="event.stopPropagation();editGrabber('${escapeHtml(g.id)}','${escapeHtml(g.name)}','${escapeHtml(g.plate)}',${!!g.active})">Edit</button>
       </div>`).join(''):'<div class="empty">No grabbers registered yet.</div>'}</div>
-    <div class="section-title">Grabber Expense Report</div>
+    <div class="section-title">Grabber Expense Statement</div>
+    <div class="card"><div id="v3GrabberStatement"><div class="empty">Select a grabber above to view its expense statement.</div></div></div>
+    <div class="section-title">All Grabber Expenses</div>
     <div class="card"><button class="btn btn-outline" onclick="loadGrabberReportV3(this)">Refresh Grabber Report</button><div id="v3GrabberReport" style="margin-top:10px"></div></div>
   `;
 }
@@ -3849,6 +3851,49 @@ async function saveGrabber(id,btn) {
     closeModal();toast('Grabber updated.','success');loadPage(true);
   }catch(e){toast(netErrMsg(e),'error');}finally{setBtnLoading(btn,false);}
 }
+async function openGrabberStatement(id,name,plate) {
+  const box=document.getElementById('v3GrabberStatement');
+  if(!box)return;
+  box.innerHTML=`<div class="section-title" style="margin-top:0">${escapeHtml(name)} · ${escapeHtml(plate)}</div>
+    <div class="grid grid-2">
+      <div class="field"><label>From date</label><input id="v3GrabFrom" type="date"></div>
+      <div class="field"><label>To date</label><input id="v3GrabTo" type="date"></div>
+    </div>
+    <button class="btn" onclick="loadGrabberStatement('${escapeHtml(id)}','${escapeHtml(name)}','${escapeHtml(plate)}',this)">Apply Date Filter</button>
+    <div id="v3GrabberStatementResults" style="margin-top:12px"><div class="empty">Loading statement…</div></div>`;
+  await loadGrabberStatement(id,name,plate);
+}
+async function loadGrabberStatement(id,name,plate,btn) {
+  if(btn)setBtnLoading(btn,true);
+  try {
+    const from=(document.getElementById('v3GrabFrom')||{}).value||'';
+    const to=(document.getElementById('v3GrabTo')||{}).value||'';
+    const box=document.getElementById('v3GrabberStatementResults');if(!box)return;
+    box.innerHTML='<div class="empty">Loading statement…</div>';
+    const r=await apiGet({action:'grabberReport',grabberId:id,from,to});
+    if(!r.success){box.innerHTML=`<div class="empty">${escapeHtml(r.error||'Could not load statement')}</div>`;return;}
+    const rows=r.expenses||[];
+    box.innerHTML=`<div class="grid grid-2">
+      <div class="stat-box"><div class="label">Total expenses</div><div class="value">${v3Money(r.totalExpenses||0)}</div></div>
+      <div class="stat-box"><div class="label">Expense entries</div><div class="value">${Number(r.count||0)}</div></div>
+    </div>
+    <div class="sub" style="margin:8px 0">Period: ${escapeHtml(from||'All dates')} to ${escapeHtml(to||'Today')}</div>
+    ${rows.length?rows.map(x=>`<div class="data-row"><span class="lbl">${escapeHtml(x.description||'Grabber expense')}<br><small>${v3Date(x.date)} · Logged by ${escapeHtml(x.loggedByName||x.loggedBy||'')}</small></span><span class="val">${v3Money(x.amount)}</span></div>`).join(''):'<div class="empty">No expenses recorded for this grabber in the selected date range.</div>'}
+    <div class="data-row" style="border-top:2px solid var(--gray-2);font-weight:700"><span class="lbl">Statement total</span><span class="val">${v3Money(r.totalExpenses||0)}</span></div>
+    <button class="btn btn-outline btn-sm" style="margin-top:10px" onclick="exportGrabberStatement('${escapeHtml(id)}')">Export this statement (CSV)</button>`;
+  } catch(e){toast(netErrMsg(e),'error');} finally{if(btn)setBtnLoading(btn,false);}
+}
+async function exportGrabberStatement(id) {
+  try {
+    const from=(document.getElementById('v3GrabFrom')||{}).value||'';
+    const to=(document.getElementById('v3GrabTo')||{}).value||'';
+    const r=await apiGet({action:'grabberReport',grabberId:id,from,to,csv:'1'});
+    if(!r.success)return toast(r.error||'Could not export statement','error');
+    const blob=new Blob([r.csv||''],{type:'text/csv;charset=utf-8;'});
+    const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=r.filename||'grabber-statement.csv';document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);
+  }catch(e){toast(netErrMsg(e),'error');}
+}
+
 async function loadGrabberReportV3(btn) {
   if(btn)setBtnLoading(btn,true);
   try{const r=await apiGet({action:'grabberReport',from:'',to:''});
